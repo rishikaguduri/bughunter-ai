@@ -1,0 +1,56 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: bughunter
+      POSTGRES_PASSWORD: local-development-only
+      POSTGRES_DB: bughunter
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bughunter"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  api:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment: &backend
+      DATABASE_URL: postgresql+psycopg://bughunter:local-development-only@db:5432/bughunter
+      REDIS_URL: redis://redis:6379/0
+      TASK_MODE: celery
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      ALLOWED_REPOSITORIES: ${ALLOWED_REPOSITORIES:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      AI_PROVIDER: ${AI_PROVIDER:-off}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
+      PUBLIC_DEMO: ${PUBLIC_DEMO:-true}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  worker:
+    build: .
+    command: ["celery","-A","app.tasks.celery","worker","--loglevel=INFO","--concurrency=1"]
+    healthcheck:
+      disable: true
+    environment: *backend
+    shm_size: 256mb
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+volumes:
+  pgdata:
