@@ -59,7 +59,11 @@ def scan_browser(target, demo=False, max_pages=3, home=HOME):
             ip = f"[{ip}]"
         flags += [f"--host-resolver-rules=MAP {host} {ip}, MAP * ~NOTFOUND"]
     else:
-        flags += ["--host-resolver-rules=MAP * ~NOTFOUND"]
+        flags += [
+            "--host-resolver-rules=MAP * ~NOTFOUND",
+            "--disable-gpu",
+            "--renderer-process-limit=1",
+        ]
     with sync_playwright() as p:
         opts = {"headless": True, "args": flags}
         if settings.chromium_path:
@@ -311,3 +315,59 @@ def scan_browser(target, demo=False, max_pages=3, home=HOME):
         finally:
             browser.close()
     return visited, results, findings
+
+
+# Run browser automation in a separate process, not a LangGraph/FastAPI worker
+# thread. This also provides a hard deadline if the browser driver stalls.
+_scan_browser_in_process = scan_browser
+
+
+def scan_browser(target, demo=False, max_pages=3, home=HOME):
+    import json
+    import os
+    import signal
+    import subprocess
+    import sys
+
+    payload = json.dumps(
+        {"target": target, "demo": demo, "max_pages": max_pages, "home": home}
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "app.browser"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=os.name == "posix",
+    )
+    try:
+        output, _ = proc.communicate(payload, timeout=120 if demo else 300)
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            proc.kill()
+        proc.communicate()
+        raise TimeoutError("Browser worker exceeded its execution deadline.") from None
+    if proc.returncode:
+        raise RuntimeError("Browser worker failed; browser may be unavailable.")
+    pages, tests, findings = json.loads(output)
+    return (
+        pages,
+        [TestCase.model_validate(t) for t in tests],
+        [Finding.model_validate(f) for f in findings],
+    )
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+
+    pages, tests, findings = _scan_browser_in_process(**json.load(sys.stdin))
+    json.dump(
+        [pages, [t.model_dump() for t in tests], [f.model_dump() for f in findings]],
+        sys.stdout,
+    )
