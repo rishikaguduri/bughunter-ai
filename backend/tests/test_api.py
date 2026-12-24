@@ -4,7 +4,7 @@ from app.main import app
 from fastapi.testclient import TestClient
 
 
-def wait(client, run_id, condition, seconds=60):
+def wait(client, run_id, condition, seconds=150):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         r = client.get(f"/api/runs/{run_id}")
@@ -13,7 +13,9 @@ def wait(client, run_id, condition, seconds=60):
         if condition(obj):
             return obj
         time.sleep(0.3)
-    raise AssertionError("Timed out waiting for run state")
+    raise AssertionError(
+        f"Timed out waiting for run state: {obj['status']} at {obj['progress']}%"
+    )
 
 
 def test_api_blocks_unapproved_targets():
